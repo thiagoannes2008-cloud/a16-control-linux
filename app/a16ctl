@@ -1,0 +1,213 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""A16 Control en la terminal."""
+import argparse, json, os, sys
+sys.path.insert(0, "/usr/lib/a16-control")
+import a16core as c
+import a16hw as hw
+
+COLORES = {"rojo": "ff0000", "verde": "00ff00", "azul": "0000ff", "blanco": "ffffff", "morado": "8000ff",
+           "cian": "00ffff", "amarillo": "ffc800", "naranja": "ff5000", "rosa": "ff0080", "apagado": "000000"}
+AJUSTES = {"fn-lock": "fn_lock", "led-encendido": "power_led", "led-bateria": "battery_led", "animacion-arranque": "boot_animation"}
+
+
+def texto(v, sufijo="", nada="no disponible"):
+    return nada if v is None else f"{v:.0f}{sufijo}" if isinstance(v, float) else f"{v}{sufijo}"
+
+
+def estado(a):
+    s, b, mod, aj = c.sensores(), c.bateria(), c.modulo(), c.cargar()
+    try:
+        h = c.hz()
+    except c.Fallo:
+        h = (None, [])
+    try:
+        with hw.Teclado() as t:
+            luz = t.leer_efecto()
+    except c.Fallo:
+        luz = None
+    d = {"modo": c.modo_actual(aj), "modo_corriente": aj["modo_ac"], "modo_bateria": aj["modo_dc"], "sensores": s, "bateria": b,
+         "brillo": c.brillo(), "hz": h[0], "hz_disponibles": h[1], "teclado": luz, "mux": c.mux(), "modulo": mod,
+         "interruptores": {i: c.interruptor(i) for i in hw.INTERRUPTORES}}
+    if a.json:
+        print(json.dumps(d, ensure_ascii=False, indent=1))
+        return
+    falta = "necesita el módulo (sudo a16ctl activar-modulo)"
+    n = s["nvidia"]
+    extra = "".join(f", {n[k]:.0f} {u}" for k, u in (("temp", "°C"), ("vatios", "W")) if n.get(k) is not None)
+    print(f"""Modo         {hw.NOMBRES[d['modo']]} ({'enchufado' if b['enchufado'] else 'batería'}; con batería: {hw.NOMBRES[aj['modo_dc']]})
+CPU          {texto(s['cpu_temp'], ' °C')}, {texto(s['cpu_mhz'], ' MHz')}, chip completo {texto(s['chip_vatios'], ' W')}
+NVIDIA       {c.GPU_TEXTO[n['estado']]}{extra}
+Ventiladores {' / '.join(texto(x, ' rpm') for x in s['rpm']) if s['rpm'] else falta}
+Batería      {texto(b['porcentaje'], ' %')}, salud {texto(b['salud'], ' %')}, {texto(b['ciclos'], ' ciclos')}, límite {texto(b['limite'], ' %', falta)}
+Pantalla     brillo {texto(d['brillo'], ' %')}, {texto(h[0], ' Hz')}
+Teclado      {hw.EFECTOS[luz['efecto']][1] + ', brillo ' + str(luz['brillo']) + ' %' if luz and luz['efecto'] else 'no disponible'}""")
+
+
+def modo(a):
+    aj = c.cargar()
+    if a.nombre == "personalizado":
+        c.asegura_perfil(aj)
+    if a.bateria:
+        if a.nombre not in hw.MODOS[:2]:
+            raise c.Fallo("con batería solo silencioso o equilibrado: la batería no puede dar tanta potencia")
+        aj["modo_dc"] = a.nombre
+    else:
+        aj["modo_ac"] = a.nombre
+    poner(aj)
+
+
+def poner(aj):
+    try:
+        c.aplicar(aj, forzar=True)
+    finally:
+        if aj["teclado"]["fuente"] == "modo":
+            c.aplicar_teclado(aj)
+
+
+def avisar(titulo, texto_):
+    """Aviso breve para los atajos de teclado."""
+    try:
+        c.orden("notify-send", "-a", "A16 Control", "-i", "io.github.a16control.A16Control",
+                "-h", "string:x-canonical-private-synchronous:a16", "-h", "int:transient:1", titulo, texto_)
+    except c.Fallo:
+        pass
+
+
+def siguiente(a):
+    aj = c.cargar()
+    nombre = hw.NOMBRES[c.siguiente_modo(aj)]
+    avisar("Modo " + nombre, c.DESCRIPCIONES[c.modo_actual(aj)])
+    poner(aj)
+    print(nombre)
+
+
+def teclado(a):
+    v, aj = a.color.lower(), c.cargar()
+    k = aj["teclado"]
+    k["fuente"] = "efecto"
+    if v in hw.EFECTOS:
+        k["efecto"] = v
+    elif v == "auto":
+        k["efecto"] = "ola"
+    else:
+        v = COLORES.get(v, v.lstrip("#"))
+        if not hw.es_color("#" + v):
+            raise c.Fallo("usa un color RRGGBB (" + ", ".join(COLORES) + ") o un efecto (" + ", ".join(hw.EFECTOS) + ")")
+        if v != "000000":
+            k["color"] = "#" + v.upper()
+        if not a.mantener_efecto:
+            k["efecto"] = "estatico"
+        if v == "000000":
+            a.intensidad = 0
+    if a.intensidad is not None:
+        k["brillo"] = a.intensidad
+    elif k["brillo"] == 0:
+        k["brillo"] = 100
+    c.guardar(aj)
+    c.aplicar_teclado(aj)
+    sincronizar(aj)
+
+
+def sincronizar(aj):
+    """Deja la luz apuntada tambien para el arranque y el despertar."""
+    c.aplicar(aj)
+
+
+def luz(a):
+    aj = c.cargar()
+    k = aj["teclado"]
+    k["brillo"] = 0 if k["brillo"] else 100
+    c.guardar(aj)
+    c.aplicar_teclado(aj)
+    avisar("Luz del teclado", "Encendida" if k["brillo"] else "Apagada")
+    sincronizar(aj)
+
+
+def nvidia(a):
+    aj = c.cargar()
+    if a.que == "programas":
+        for p, n, _ in c.programas_nvidia():
+            print(f"{p:>7}  {n}")
+        return
+    if a.que == "auto":
+        aj["gpu_auto"] = True
+    else:
+        despierta = not aj["gpu_despierta"] if a.que == "alternar" else a.que == "despierta"
+        aj["gpu_auto"], aj["gpu_despierta"] = False, despierta
+    c.aplicar(aj)
+    avisar("Gráfica NVIDIA", "Automática" if aj["gpu_auto"] else "Siempre despierta" if aj["gpu_despierta"] else "Duerme cuando nadie la usa")
+    print(c.GPU_TEXTO[c.nvidia(False)["estado"]])
+
+
+def carga(a):
+    aj = c.cargar()
+    aj["carga"] = a.valor
+    c.aplicar(aj)
+
+
+def ajuste(a):
+    r = c.pon_interruptor(AJUSTES[a.cual], a.valor == "si")
+    print("sí" if r else "no" if r is False else "no disponible")
+
+
+def aplicar_todo(a):
+    aj = c.cargar()
+    c.aplicar(aj, forzar=True)
+    c.aplicar_teclado(aj, autoapagado=True)
+
+
+def minutos(t):
+    if t == "nunca":
+        return 0
+    v = int(t)
+    if not 1 <= v <= 240:
+        raise ValueError
+    return v
+
+
+def suspension(a):
+    c.pon_suspension(a.corriente, a.bateria, a.pantalla, a.tapa)
+    e = c.suspension()
+    m = lambda v: f"a los {v} min" if v else "nunca"
+    print(f"""Suspender con corriente   {m(e['corriente'])}
+Suspender con batería     {m(e['bateria'])}
+Cerrar tapa con corriente {e['tapa']}
+Cerrar tapa con batería   suspender
+Apagar y bloquear pantalla {m(e['pantalla'])}""")
+
+
+def main():
+    p = argparse.ArgumentParser(prog="a16ctl", description="Control del GIGABYTE GAMING A16 3WH en Linux")
+    s = p.add_subparsers(dest="orden", required=True, metavar="orden")
+    x = s.add_parser("estado", help="muestra todo"); x.add_argument("--json", action="store_true"); x.set_defaults(f=estado)
+    x = s.add_parser("modo", aliases=["perfil"], help=", ".join(hw.MODOS)); x.add_argument("nombre", choices=hw.MODOS)
+    x.add_argument("--bateria", action="store_true", help="el modo para cuando va con batería"); x.set_defaults(f=modo)
+    x = s.add_parser("siguiente", help="pasa al siguiente modo"); x.set_defaults(f=siguiente)
+    x = s.add_parser("teclado", help="un color, RRGGBB o un efecto"); x.add_argument("color")
+    x.add_argument("intensidad", nargs="?", type=int, choices=range(0, 101), metavar="0-100")
+    x.add_argument("--mantener-efecto", action="store_true", help="cambia solo el color"); x.set_defaults(f=teclado)
+    x = s.add_parser("luz", help="enciende o apaga la luz del teclado"); x.set_defaults(f=luz)
+    x = s.add_parser("nvidia", help="dormir, despierta, auto, alternar o programas")
+    x.add_argument("que", choices=["dormir", "despierta", "auto", "alternar", "programas"]); x.set_defaults(f=nvidia)
+    x = s.add_parser("brillo", help="5-100"); x.add_argument("valor", type=int, choices=range(5, 101), metavar="5-100"); x.set_defaults(f=lambda a: c.pon_brillo(a.valor))
+    x = s.add_parser("hz", help="60 o 165"); x.add_argument("valor", type=int); x.set_defaults(f=lambda a: c.pon_hz(a.valor))
+    x = s.add_parser("carga", help="límite de batería 60-100"); x.add_argument("valor", type=int, choices=range(60, 101), metavar="60-100"); x.set_defaults(f=carga)
+    x = s.add_parser("ajuste", help=", ".join(AJUSTES)); x.add_argument("cual", choices=AJUSTES); x.add_argument("valor", choices=["si", "no"]); x.set_defaults(f=ajuste)
+    x = s.add_parser("suspension", help="ver o cambiar la suspensión (minutos o nunca)")
+    for o in ("corriente", "bateria", "pantalla"): x.add_argument("--" + o, type=minutos, metavar="MIN|nunca")
+    x.add_argument("--tapa", choices=["bloquear", "suspender"], help="al cerrar la tapa con corriente"); x.set_defaults(f=suspension)
+    for o, h in (("activar-modulo", "prepara el módulo del kernel (root)"), ("quitar-modulo", "lo retira (root)")):
+        x = s.add_parser(o, help=h)
+        x.set_defaults(f=lambda a: os.execv("/usr/libexec/a16-control/a16-modulo", ["a16-modulo", a.orden.split("-")[0]]))
+    x = s.add_parser("aplicar", help="vuelve a poner todo lo guardado"); x.set_defaults(f=aplicar_todo)
+    x = s.add_parser("diagnostico", help="informe para pedir ayuda"); x.set_defaults(f=lambda a: print(c.diagnostico(c.cargar())))
+    a = p.parse_args()
+    a.f(a)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except c.Fallo as e:
+        sys.exit(f"Error: {e}")

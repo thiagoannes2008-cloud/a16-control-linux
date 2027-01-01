@@ -1,0 +1,12 @@
+[Unit]
+Description=Reponer los ajustes elegidos en A16 Control
+ConditionPathExists=/var/lib/a16-control/estado.json
+After=multi-user.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/a16-control/a16-helper restaurar
+TimeoutStartSec=20
+
+[Install]
+WantedBy=graphical.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target

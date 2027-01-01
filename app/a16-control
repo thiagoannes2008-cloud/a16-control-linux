@@ -1,0 +1,196 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""A16 Control para Linux: ventana, panel rapido y bandeja."""
+import glob, os, sys
+
+# Que la propia app no despierte la NVIDIA: dibujar siempre con la grafica integrada
+os.environ.setdefault("GSK_RENDERER", "gl")
+if os.path.exists("/usr/share/glvnd/egl_vendor.d/50_mesa.json"):
+    os.environ.setdefault("__EGL_VENDOR_LIBRARY_FILENAMES", "/usr/share/glvnd/egl_vendor.d/50_mesa.json")
+_r = glob.glob("/usr/share/vulkan/icd.d/radeon_icd*.json")
+if _r:
+    os.environ.setdefault("VK_DRIVER_FILES", ":".join(_r))
+
+LIB = os.environ.get("A16_LIB", "/usr/lib/a16-control")
+sys.path.insert(0, LIB)
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+gi.require_foreign("cairo")
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+
+import a16core as c
+import a16paginas as P
+import a16ui as u
+from a16bandeja import Bandeja
+from a16control import Control
+from a16ui import caja, icono, texto
+
+ID = "io.github.a16control.A16Control"
+
+
+class Ventana(Adw.ApplicationWindow):
+    def __init__(self, app):
+        k = app.k
+        an, al = k.a["ventana"] or (1180, 800)
+        super().__init__(application=app, title="A16 Control", default_width=an, default_height=al, width_request=820, height_request=560, css_classes=["a16"])
+        self.app, self.k = app, k
+        self.pila = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=120, hexpand=True, vexpand=True)
+        arriba, abajo = caja(), caja(valign=Gtk.Align.END, vexpand=True, margin_bottom=6)
+        self.nav, self.pags, self._textos, self._vista = {}, {}, [], None
+        for clave, nombre, ic, clase in P.PAGINAS:
+            t = texto(nombre, ajusta=False)
+            self._textos.append(t)
+            b = Gtk.ToggleButton(css_classes=["nav"], child=caja(caja(css=("barra",), valign=Gtk.Align.CENTER), icono(ic, 18), t, v=False, sep=10, margin_end=10), tooltip_text=nombre)
+            u.nombrar(b, nombre)
+            b.connect("clicked", lambda _, x=clave: self.ir(x))
+            self.nav[clave] = b
+            (abajo if clave == "ajustes" else arriba).append(b)
+        abajo.prepend(Gtk.Separator(css_classes=["fina"], margin_bottom=5, margin_start=6, margin_end=6))
+        menu = Gtk.Button(css_classes=["nav"], child=u.margen(icono("navigation", 18, ), (0, 0, 0, 13)), halign=Gtk.Align.START, width_request=44, tooltip_text="Mostrar u ocultar el menú")
+        u.nombrar(menu, "Mostrar u ocultar el menú")
+        menu.connect("clicked", lambda _: self.lateral(not self.k.a["lateral"], True))
+        self.lat = caja(menu, Gtk.Separator(css_classes=["fina"], margin_top=12, margin_bottom=4, margin_start=6, margin_end=6), arriba, abajo, hexpand=False)
+        logo = Gtk.Image(icon_name=ID, pixel_size=18)
+        barra = Gtk.WindowHandle(child=caja(logo, texto("A16 Control", "titulo-ventana", hexpand=True, ajusta=False), Gtk.WindowControls(side=Gtk.PackType.END, valign=Gtk.Align.START),
+                                           v=False, sep=14, margin_start=16, height_request=46))
+        self.tostadas = Adw.ToastOverlay(child=caja(self.pila, css=("hoja",), hexpand=True))
+        self.set_content(caja(barra, caja(self.lat, self.tostadas, v=False, vexpand=True)))
+        self.lateral(k.a["lateral"])
+        self._h = [k.connect("estado", lambda _: self.pinta("estado")), k.connect("novedad", lambda _: self.pinta("estado")),
+                   k.connect("sensores", lambda _: self.pinta("sensores")), k.connect("fallo", lambda _, t: self.decir(t, 6))]
+        self.connect("close-request", self._cierra)
+        self.connect("notify::visible", lambda *_: self._ve())
+        self.connect("notify::suspended", lambda *_: self._ve())
+        self.ir("inicio")
+
+    def _ve(self):
+        self.k.visible = self.get_visible() and not self.is_suspended()
+        if self.k.visible:
+            self.k.refrescar()
+
+    def ir(self, clave):
+        if clave not in self.pags:                    # cada pagina se crea al abrirla
+            self.pags[clave] = {n: cl for n, _, _, cl in P.PAGINAS}[clave](self)
+            self.pila.add_named(self.pags[clave], clave)
+        self._vista = clave
+        self.pila.set_visible_child_name(clave)
+        for n, b in self.nav.items():
+            b.set_active(n == clave)
+        self.pinta("estado"), self.pinta("sensores")
+
+    def pinta(self, que):
+        if self._vista and (que != "sensores" or self.k.s):
+            getattr(self.pags[self._vista], que)()
+
+    def lateral(self, abierto, guarda=False):
+        for t in self._textos:
+            t.set_visible(abierto)
+        self.lat.set_size_request(238 if abierto else 52, -1)
+        if guarda:
+            self.k.pon("lateral", abierto)
+
+    def _cierra(self, *_):
+        if not self.is_maximized():
+            self.k.a["ventana"] = [self.get_width(), self.get_height()]
+            c.guardar(self.k.a)
+        if self.app.bandeja.hay:
+            self.set_visible(False)                   # sigue en la bandeja
+            return True
+        self.app.salir()
+        return False
+
+    # ------------------------------------------------ utilidades de las paginas
+    def decir(self, t, seg=3):
+        self.tostadas.add_toast(Adw.Toast(title=GLib.markup_escape_text(t), timeout=seg))
+
+    def copiar(self, t):
+        self.get_clipboard().set(t)
+        self.decir("Copiado")
+
+    def abrir(self, uri):
+        Gtk.UriLauncher(uri=uri).launch(self, None, None)
+
+    def lanzar(self, prog):
+        try:
+            Gio.Subprocess.new([prog], Gio.SubprocessFlags.NONE)
+        except GLib.Error as e:
+            self.decir(e.message, 6)
+
+    def pregunta(self, titulo, cuerpo, si, f, peligro=False):
+        d = Adw.AlertDialog(heading=titulo, body=cuerpo)
+        d.add_response("no", "Cancelar"), d.add_response("si", si)
+        d.set_response_appearance("si", Adw.ResponseAppearance.DESTRUCTIVE if peligro else Adw.ResponseAppearance.SUGGESTED)
+        d.connect("response", lambda _, r: r == "si" and f())
+        d.present(self)
+
+
+class App(Adw.Application):
+    def __init__(self, id_=ID):
+        super().__init__(application_id=id_, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        self.add_main_option("oculto", 0, 0, GLib.OptionArg.NONE, "Empezar en la bandeja", None)
+        self.add_main_option("panel", 0, 0, GLib.OptionArg.NONE, "Abrir el panel rápido", None)
+        self.v = self.p = None
+
+    def do_startup(self):
+        Adw.Application.do_startup(self)
+        Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).add_search_path(LIB + "/iconos")
+        Gtk.Window.set_default_icon_name(ID)
+        self.k = Control()
+        self.sm = Adw.StyleManager.get_default()
+        self.tema()
+        self.sm.connect("notify::dark", lambda *_: self.tema())
+        self.sm.connect("notify::accent-color", lambda *_: self.tema())
+        self.bandeja = Bandeja(self)
+        if not os.path.exists(c.RUTA):                # primera vez: los atajos vienen puestos, como en Windows
+            try:
+                c.pon_atajos(True)
+            except GLib.Error:
+                pass
+            c.guardar(self.k.a)
+        a = Gio.SimpleAction.new("salir", None)
+        a.connect("activate", lambda *_: self.salir())
+        self.add_action(a)
+        self.set_accels_for_action("app.salir", ["<Control>q"])
+        self.hold()
+
+    def acento_sistema(self):
+        r = self.sm.get_accent_color_rgba()
+        return "#%02X%02X%02X" % tuple(round(x * 255) for x in (r.red, r.green, r.blue))
+
+    def tema(self):
+        t = self.k.a["tema"]
+        self.sm.set_color_scheme({"sistema": Adw.ColorScheme.DEFAULT, "oscuro": Adw.ColorScheme.FORCE_DARK, "claro": Adw.ColorScheme.FORCE_LIGHT}[t])
+        ac = self.k.a["acento"]
+        u.aplicar_tema(self.sm.get_dark(), self.acento_sistema() if ac == "sistema" else ac)
+
+    def do_command_line(self, cl):
+        o = cl.get_options_dict()
+        if o.contains("panel"):
+            self.panel_rapido()
+        elif not o.contains("oculto"):
+            self.abrir()
+        return 0
+
+    def do_activate(self):
+        self.abrir()
+
+    def abrir(self):
+        if not self.v:
+            self.v = Ventana(self)
+        self.v.present()
+
+    def panel_rapido(self):
+        if not self.p:
+            self.p = P.Panel(self)
+        self.p.pinta()
+        self.p.present()
+
+    def salir(self):
+        c.guardar(self.k.a)
+        self.quit()
+
+
+if __name__ == "__main__":
+    GLib.set_prgname(ID)
+    sys.exit(App().run(sys.argv))

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=A16 Control
+Comment=Rendimiento, ventiladores, batería, teclado y pantalla del Gigabyte A16
+Exec=a16-control
+Icon=io.github.a16control.A16Control
+Categories=Settings;HardwareSettings;System;
+Keywords=gigabyte;ventilador;rgb;teclado;bateria;rendimiento;
+Terminal=false

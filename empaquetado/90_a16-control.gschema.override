@@ -1,0 +1,9 @@
+# Valores de serie para todos los usuarios y la pantalla de inicio de sesion
+[org.gnome.settings-daemon.plugins.power]
+sleep-inactive-ac-type='nothing'
+sleep-inactive-ac-timeout=0
+sleep-inactive-battery-type='suspend'
+sleep-inactive-battery-timeout=900
+
+[org.gnome.desktop.session]
+idle-delay=900

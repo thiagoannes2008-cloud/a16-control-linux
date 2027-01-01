@@ -1,0 +1,49 @@
+#!/bin/bash
+# Prepara o retira el modulo a16_ec. No reinicia ni toca GRUB ni el orden de arranque.
+set -euo pipefail
+V=2.0; CLAVE=/var/lib/shim-signed/mok/MOK.der
+[ "$(id -u)" = 0 ] || { echo "Usa: sudo a16ctl ${1:-activar}-modulo"; exit 1; }
+case "${1:-}" in
+preparar|activar)
+  [ "$(cat /sys/class/dmi/id/product_name)" = "GIGABYTE GAMING A16 3WH" ] || { echo "Solo para el GIGABYTE GAMING A16 3WH"; exit 1; }
+  command -v dkms >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends dkms
+  [ -f "$CLAVE" ] || update-secureboot-policy --new-key
+  for d in /var/lib/dkms/a16-ec/[0-9]*; do      # versiones anteriores
+    v=${d##*/}
+    [ ! -d "$d" ] || [ "$v" = $V ] || dkms remove a16-ec/$v --all 2>/dev/null || rm -rf "/var/lib/dkms/a16-ec/$v"
+  done
+  dkms status a16-ec/$V | grep -q installed || dkms install a16-ec/$V
+  [ "$1" = preparar ] && exit 0
+  nueva=$(modinfo -F version a16_ec 2>/dev/null || true)
+  # Si estaba cargada la version anterior, se cambia (los ventiladores vuelven a automatico)
+  [ ! -e /sys/module/a16_ec ] || [ "$(cat /sys/module/a16_ec/version 2>/dev/null)" = "$nueva" ] || modprobe -r a16_ec || true
+  if modprobe a16_ec 2>/dev/null; then echo "Módulo activo."; exit 0; fi
+  if mokutil --list-new 2>/dev/null | grep -q .; then
+    echo "La clave ya está pendiente: reinicia y acepta en la pantalla azul."
+  else
+    cat <<T
+
+Arranque seguro está activado, así que el equipo solo acepta módulos con una
+clave que TÚ apruebes. Ahora te pide una contraseña de un solo uso: pon 8
+números fáciles (la pantalla azul usa teclado inglés) y repítelos.
+
+T
+    mokutil --import "$CLAVE"
+  fi
+  cat <<T
+
+Falta un paso, al reiniciar saldrá una pantalla azul UNA vez:
+  Enroll MOK > Continue > Yes > esa contraseña > Reboot
+Si se te pasa, no ocurre nada malo: repite este comando.
+Para anularlo antes de reiniciar: sudo mokutil --revoke-import
+T
+  ;;
+quitar)
+  D=/sys/devices/platform/a16_ec
+  [ ! -e $D/fan_mode ] || echo normal > $D/fan_mode
+  modprobe -r a16_ec 2>/dev/null || true
+  ! command -v dkms >/dev/null || dkms remove a16-ec/$V --all 2>/dev/null || true
+  echo "Módulo retirado; ventiladores en automático."
+  ;;
+*) echo "uso: a16-modulo activar|quitar"; exit 1;;
+esac

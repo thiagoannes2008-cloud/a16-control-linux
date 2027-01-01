@@ -1,0 +1,125 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""Ayudante con privilegios de A16 Control.
+
+Solo admite una lista cerrada de acciones con valores validados: no acepta
+rutas ni ordenes del usuario. Lo lanza pkexec (ver la politica de polkit).
+
+  configurar            ajustes en JSON por la entrada; se sanean, guardan y aplican
+  restaurar             repone lo guardado (arranque, despertar, cambio de corriente)
+  interruptor CUAL 0|1  ajustes de la BIOS
+  tapa bloquear|suspender
+"""
+import fcntl, json, os, subprocess, sys, time
+sys.path.insert(0, "/usr/lib/a16-control")
+import a16hw as hw
+from a16hw import Fallo
+
+ESTADO = "/var/lib/a16-control/estado.json"
+LOGIND = "/etc/systemd/logind.conf.d/60-a16-control.conf"
+TAPA = {"bloquear": "lock", "suspender": "suspend"}
+
+
+def leer_estado():
+    try:
+        with open(ESTADO) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return hw.sanear(d) if isinstance(d, dict) and "modo_ac" in d else None
+
+
+def guardar(a):
+    os.makedirs(os.path.dirname(ESTADO), mode=0o755, exist_ok=True)
+    tmp = ESTADO + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(a, f, ensure_ascii=False, indent=1)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, ESTADO)
+
+
+def aplicar(a, antes=None, teclado=True):
+    """Aplica todo, o solo lo que cambia respecto a `antes`. Devuelve los avisos."""
+    ac, avisos = hw.enchufado(), []
+
+    def cambia(*claves):
+        return antes is None or any(a[c] != antes[c] for c in claves)
+    pasos = []
+    if cambia("carga"):
+        pasos.append(("carga", lambda: hw.aplicar_carga(a)))
+    if cambia("modo_ac" if ac else "modo_dc", "energia") or (a["modo_ac"] == "personalizado" and ac and cambia("personalizado")):
+        pasos.append(("modo", lambda: hw.aplicar_modo(a, ac)))
+    if cambia("gpu_auto", "gpu_despierta"):
+        pasos.append(("gráfica", lambda: hw.aplicar_gpu(a, ac)))
+    if teclado:
+        pasos.append(("teclado", lambda: hw.aplicar_teclado(a, ac, hw.temp_cpu(), autoapagado=True)))
+    for nombre, f in pasos:
+        try:
+            f()
+        except (Fallo, OSError, subprocess.SubprocessError) as e:
+            avisos.append(f"{nombre}: {e}")
+    return avisos
+
+
+def configurar():
+    texto = sys.stdin.read(65537)
+    if len(texto) > 65536:
+        raise Fallo("ajustes demasiado largos")
+    d, antes = hw.cargar_json(texto), leer_estado()
+    nuevo = hw.sanear(d)
+    avisos = aplicar(nuevo, None if d.get("forzar") is True else antes, teclado=False)
+    guardar(nuevo)
+    if avisos:
+        raise Fallo("; ".join(avisos))
+
+
+def restaurar():
+    a = leer_estado()
+    if a is None:
+        return
+    if not os.path.exists(hw.EC):
+        subprocess.run(["/usr/sbin/modprobe", "-q", "a16_ec"], check=False)
+        time.sleep(0.5)
+    for aviso in aplicar(a):
+        print("No repuesto:", aviso)
+
+
+def interruptor(cual, valor):
+    if cual not in hw.INTERRUPTORES or valor not in ("0", "1"):
+        raise Fallo("interruptor no permitido")
+    hw.escribir(f"{hw.EC}/{cual}", valor)
+
+
+def tapa(v):
+    """Que hace cerrar la tapa CON corriente. Con bateria siempre suspende."""
+    if v not in TAPA:
+        raise Fallo("valor no permitido")
+    os.makedirs(os.path.dirname(LOGIND), mode=0o755, exist_ok=True)
+    with open(LOGIND, "w") as f:
+        f.write("# Creado por A16 Control (a16ctl suspension --tapa)\n[Login]\n"
+                f"HandleLidSwitch=suspend\nHandleLidSwitchExternalPower={TAPA[v]}\n")
+    os.chmod(LOGIND, 0o644)
+    subprocess.run(["/usr/bin/systemctl", "reload", "systemd-logind"], check=True)   # recarga, no reinicia
+
+
+ACCIONES = {"configurar": (0, configurar), "restaurar": (0, restaurar), "interruptor": (2, interruptor), "tapa": (1, tapa)}
+
+
+def main(a):
+    if os.geteuid() != 0:
+        raise Fallo("necesita privilegios")
+    if not hw.modelo_ok():
+        raise Fallo("este programa es solo para el " + hw.MODELO)
+    if not a or a[0] not in ACCIONES or len(a) - 1 != ACCIONES[a[0]][0]:
+        raise Fallo("acción no permitida")
+    cerrojo = open("/run/a16-control.lock", "w")      # de uno en uno
+    fcntl.flock(cerrojo, fcntl.LOCK_EX)
+    ACCIONES[a[0]][1](*a[1:])
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (Fallo, OSError, subprocess.SubprocessError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)

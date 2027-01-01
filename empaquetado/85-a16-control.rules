@@ -1,0 +1,2 @@
+# Al enchufar o desenchufar, el limite de vatios depende del cargador: se repone
+ACTION=="change", SUBSYSTEM=="power_supply", ATTR{type}=="Mains", RUN+="/usr/bin/systemctl --no-block start a16-restaurar.service"
