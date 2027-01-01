@@ -8,7 +8,7 @@ from gi.repository import Gio, GLib
 import a16hw as hw
 from a16hw import BAT, EC, Fallo, entero, leer
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 REPO = "thiagoannes2008-cloud/a16-control-linux"
 REPO_WINDOWS = "thiagoannes2008-cloud/a16-control"
 HELPER = "/usr/libexec/a16-control/a16-helper"
@@ -72,7 +72,7 @@ def sanear(d):
                      for p in (d.get("perfiles") if isinstance(d.get("perfiles"), list) else []) if isinstance(p, dict)][:40]
     ids = [p["id"] for p in a["perfiles"]]
     a["perfil_activo"] = d.get("perfil_activo") if d.get("perfil_activo") in ids else (ids[0] if ids else None)
-    for c, v in (("avisar", True), ("hz_auto", False), ("buscar_version", True)):
+    for c, v in (("avisar", True), ("avisar_clave", True), ("hz_auto", False), ("buscar_version", True)):
         a[c] = hw._bool(d.get(c), v)
     a["hz_ac"], a["hz_dc"] = hw._num(d.get("hz_ac"), 0, 500, 0), hw._num(d.get("hz_dc"), 0, 500, 60)
     a["tema"] = hw._uno(d.get("tema"), ("sistema", "oscuro", "claro"), "oscuro")
@@ -299,14 +299,33 @@ def equipo():
 
 
 def modulo():
-    """activo | falta-clave | no-instalado"""
+    """activo | falta-clave | no-carga | no-instalado"""
     if os.path.exists(EC + "/cpu_limits"):
         return "activo"
     try:
         orden("modinfo", "a16_ec")
-        return "falta-clave"
     except Fallo:
         return "no-instalado"
+    return "falta-clave" if hw.clave() in ("no-registrada", "pendiente", "sin-clave") else "no-carga"
+
+
+SIN_MODULO = "No se pueden cambiar los ventiladores, los vatios, el límite de carga ni los ajustes de la BIOS."
+NOTA_ANTICHEAT = ("Ojo si juegas: Fortnite (Easy Anti-Cheat) no arranca en Linux con una clave MOK propia registrada (error 206). "
+                  "Mientras juegues a Fortnite en Linux, no la registres.")
+
+
+def problema(m=None):
+    """Por que no esta el modulo: (titulo, explicacion), o None si funciona."""
+    m = m or modulo()
+    if m == "activo":
+        return None
+    if m == "no-instalado":
+        return "Falta activar el módulo del kernel", SIN_MODULO
+    if m == "no-carga":
+        return "Error: el módulo del kernel no carga", SIN_MODULO + " No parece un problema de la clave MOK. Para ver la causa: sudo modprobe a16_ec"
+    if hw.clave() == "pendiente":
+        return "Falta aprobar la clave MOK", SIN_MODULO + " Reinicia y, en la pantalla azul, elige Enroll MOK › Continue › Yes › tu contraseña › Reboot."
+    return "Error: no se detecta la clave MOK", SIN_MODULO + " El arranque seguro bloquea el módulo porque su clave no está registrada."
 
 
 def interruptor(cual):
@@ -341,6 +360,7 @@ def diagnostico(a):
     return f"""A16 Control para Linux {VERSION} · diagnóstico
 Equipo: {equipo()} · {so[1]} · kernel {os.uname().release}
 Módulo a16_ec: {modulo()} {leer('/sys/module/a16_ec/version', '')}
+Clave MOK: {hw.clave()}
 Corriente: {'enchufado' if b['enchufado'] else 'batería'} · {b['porcentaje']} % · límite {b['limite']} %
 NVIDIA: {s['nvidia']} · MUX {mux()}
 Usan la NVIDIA: {', '.join(f'{n} ({p})' for p, n, _ in programas_nvidia()) or 'nadie'}

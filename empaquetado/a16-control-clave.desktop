@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=A16 Control: comprobar la clave MOK
+Comment=Avisa si el arranque seguro bloquea el módulo de A16 Control
+Exec=a16ctl clave --avisar
+Icon=io.github.a16control.A16Control
+NoDisplay=true

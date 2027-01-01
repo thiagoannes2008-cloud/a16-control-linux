@@ -50,12 +50,46 @@ Probado en **Ubuntu 26.04** (GNOME, Wayland). Solo para el modelo **A16 3WH**: e
    *Enroll MOK › Continue › Yes › esa contraseña › Reboot*.
 3. Abre **A16 Control**. En **Sistema** puedes activar que se abra al iniciar sesión.
 
+Si ya no se detecta la clave, la app lo avisa: ver [Arranque seguro y clave MOK](#arranque-seguro-y-clave-mok).
+
 Sin el paso 2 también funcionan el teclado, la pantalla, la suspensión, la gráfica y los sensores básicos.
 
 Al instalar se ponen estos valores de suspensión por defecto (se cambian en **Sistema**): nunca con corriente, a los 15 min con batería, y cerrar
 la tapa enchufado solo bloquea.
 
 Para quitarlo: `sudo apt purge a16-control` (retira también el módulo y deja los ventiladores en automático).
+
+## Arranque seguro y clave MOK
+
+Con el **arranque seguro** (Secure Boot) activado, Ubuntu solo carga módulos del kernel firmados con una clave en la que confía. El módulo
+`a16_ec` se compila en tu equipo y se firma con una clave propia, la **clave MOK** (*Machine Owner Key*), que apruebas una vez en la pantalla azul.
+
+**Si la clave no está registrada, el módulo no carga** y no se pueden cambiar los ventiladores, los vatios, el límite de carga ni los ajustes de la BIOS.
+El teclado, la pantalla, la suspensión y la gráfica siguen funcionando.
+
+Desde la versión 2.1.0, A16 Control lo detecta y avisa:
+
+- **En Ubuntu:** una notificación al iniciar sesión, aunque la app esté cerrada. Se quita en *Ajustes › Avisar si falta la clave MOK*.
+- **En la app:** el error «no se detecta la clave MOK» en Inicio, con los pasos para arreglarlo.
+- **En la terminal:** `a16ctl clave` muestra el estado y termina con error si el módulo no funciona.
+
+Para registrarla (o volver a hacerlo): `sudo a16ctl activar-modulo`, reinicia y elige *Enroll MOK › Continue › Yes › tu contraseña › Reboot*.
+Actualizar la app nunca registra la clave por su cuenta.
+
+### Fortnite y Easy Anti-Cheat
+
+Fortnite en Linux exige el arranque seguro y **no admite claves MOK propias**. Con la de A16 Control registrada no arranca y muestra el error 206:
+
+> This game does not recognize a Machine Owner Key (MOK) enrolled on this system. Remove it.
+
+Por eso **no se pueden usar a la vez** Fortnite en Linux y las funciones del módulo. Si prefieres Fortnite, quita la clave y reinicia:
+
+```bash
+sudo mokutil --delete /var/lib/shim-signed/mok/MOK.der   # pide una contraseña de un solo uso
+```
+
+En la pantalla azul: *Delete MOK › Continue › Yes › esa contraseña › Reboot*. Si usas BitLocker en Windows, ten a mano la clave de recuperación.
+El archivo de la clave no se borra, así que puedes volver a registrarla cuando quieras.
 
 ## Terminal
 
@@ -70,6 +104,7 @@ a16ctl nvidia dormir             # despierta, auto, alternar, programas
 a16ctl carga 80
 a16ctl hz 60
 a16ctl suspension --bateria 15 --corriente nunca
+a16ctl clave                     # comprueba la clave MOK del arranque seguro
 a16ctl diagnostico
 ```
 
@@ -98,6 +133,7 @@ Los detalles y las medidas están en [docs/modulo.md](docs/modulo.md).
 ```bash
 ./empaquetado/construir.sh                                   # crea el .deb
 pruebas/virtual.sh python3 pruebas/controles.py modos        # también: teclado, resto
+python3 pruebas/clave.py                                     # detección de la clave MOK (no toca el equipo)
 ```
 
 La app dibuja siempre con la gráfica integrada, para no despertar la NVIDIA. Configuración y registro: `~/.config/a16-control/`.

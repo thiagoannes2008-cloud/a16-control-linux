@@ -11,6 +11,7 @@ EC = "/sys/devices/platform/a16_ec"
 BAT = "/sys/class/power_supply/BAT1"
 CARGA = BAT + "/charge_control_end_threshold"
 CORRIENTE = "/sys/class/power_supply/ACAD/online"
+CLAVE = "/var/lib/shim-signed/mok/MOK.der"          # la clave propia con la que DKMS firma el modulo
 
 MODOS = ("silencioso", "equilibrado", "gaming", "turbo", "personalizado")
 NOMBRES = dict(zip(MODOS, ("Silencioso", "Equilibrado", "Gaming", "Turbo", "Personalizado")))
@@ -134,10 +135,40 @@ def receta(a, ac):
     }[m, ac]
 
 
+# ------------------------------------------------------------------ arranque seguro
+def _mokutil(*args):
+    try:
+        r = subprocess.run(["/usr/bin/mokutil", *args], capture_output=True, text=True, timeout=10, env={"LC_ALL": "C"})
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return r.stdout + r.stderr                     # el codigo de salida no distingue los casos
+
+
+def clave():
+    """no-hace-falta | registrada | pendiente | no-registrada | sin-clave | desconocida (no necesita root)"""
+    sb = _mokutil("--sb-state")
+    if "SecureBoot enabled" not in sb:
+        return "no-hace-falta" if "SecureBoot disabled" in sb or "not supported" in sb else "desconocida"
+    if not os.path.exists(CLAVE):
+        return "sin-clave"
+    t = _mokutil("--test-key", CLAVE)
+    return ("no-registrada" if "is not enrolled" in t else "pendiente" if "enrollment request" in t
+            else "registrada" if "is already" in t else "desconocida")
+
+
+def falta_modulo():
+    e = clave()
+    if e == "pendiente":
+        return Fallo("la clave MOK está pendiente: reinicia y apruébala en la pantalla azul")
+    if e == "no-registrada":
+        return Fallo("el arranque seguro bloquea el módulo porque su clave MOK no está registrada (más información: a16ctl clave)")
+    return Fallo("hace falta activar el módulo: sudo a16ctl activar-modulo")
+
+
 # ------------------------------------------------------------------ escritura (root)
 def escribir(ruta, valor):
     if not os.path.exists(ruta):
-        raise Fallo("hace falta activar el módulo: sudo a16ctl activar-modulo")
+        raise falta_modulo()
     try:
         with open(ruta, "w") as f:
             f.write(str(valor))
@@ -153,7 +184,7 @@ def aplicar_modo(a, ac):
         if r.returncode:
             fallo = Fallo("no he podido cambiar el modo de energía de Linux")
     if not os.path.exists(EC + "/fan_mode"):
-        raise Fallo("hace falta activar el módulo: sudo a16ctl activar-modulo")
+        raise falta_modulo()
     if vent == "refuerzo":
         escribir(EC + "/boost_temp", a["personalizado"]["refuerzo"])
     escribir(EC + "/fan_mode", VENTILADORES[vent])

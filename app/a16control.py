@@ -21,6 +21,7 @@ class Control(GObject.Object):
         self.s, self.b = None, c.bateria()
         self.cpu, self.vatios = [], []
         self.modulo, self.mux, self.hz, self.hz_disp, self.tam = c.modulo(), c.mux(), None, [], ""
+        self.problema = c.problema(self.modulo)
         self.inter = {i: c.interruptor(i) for i in hw.INTERRUPTORES}
         self.brillo, self.susp = c.brillo(), c.suspension()
         self.nombre_gpu, self.firmware = c.nombre_nvidia(), None
@@ -71,6 +72,7 @@ class Control(GObject.Object):
     # ---------------------------------------------------------- equipo
     def _equipo(self):
         d = {"modulo": c.modulo(), "mux": c.mux(), "inter": {i: c.interruptor(i) for i in hw.INTERRUPTORES}, "brillo": c.brillo()}
+        d["problema"] = c.problema(d["modulo"])
         try:
             d["hz"], d["hz_disp"] = c.hz()
             x = c._panel()[5]
