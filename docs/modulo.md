@@ -4,6 +4,9 @@ Habla con la BIOS por la misma interfaz ACPI‑WMI que documenta la versión de 
 ([docs/wmi.md](https://github.com/thiagoannes2008-cloud/a16-control/blob/main/docs/wmi.md)). Solo se carga si el equipo se identifica
 exactamente como `GIGABYTE` / `GIGABYTE GAMING A16 3WH`, y nunca escribe en el EC directamente.
 
+Con el arranque seguro activado solo carga si la clave MOK que lo firma está registrada
+([explicación](../README.md#arranque-seguro-y-clave-mok)); si no, `modprobe` responde `Key was rejected by service`.
+
 ## Archivos
 
 En `/sys/devices/platform/a16_ec/`:

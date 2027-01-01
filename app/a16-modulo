@@ -4,7 +4,7 @@ set -euo pipefail
 V=2.0; CLAVE=/var/lib/shim-signed/mok/MOK.der
 [ "$(id -u)" = 0 ] || { echo "Usa: sudo a16ctl ${1:-activar}-modulo"; exit 1; }
 case "${1:-}" in
-preparar|activar)
+preparar|activar|actualizar)
   [ "$(cat /sys/class/dmi/id/product_name)" = "GIGABYTE GAMING A16 3WH" ] || { echo "Solo para el GIGABYTE GAMING A16 3WH"; exit 1; }
   command -v dkms >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends dkms
   [ -f "$CLAVE" ] || update-secureboot-policy --new-key
@@ -18,7 +18,21 @@ preparar|activar)
   # Si estaba cargada la version anterior, se cambia (los ventiladores vuelven a automatico)
   [ ! -e /sys/module/a16_ec ] || [ "$(cat /sys/module/a16_ec/version 2>/dev/null)" = "$nueva" ] || modprobe -r a16_ec || true
   if modprobe a16_ec 2>/dev/null; then echo "Módulo activo."; exit 0; fi
-  if mokutil --list-new 2>/dev/null | grep -q .; then
+  if ! LC_ALL=C mokutil --sb-state 2>&1 | grep -q 'SecureBoot enabled'; then
+    echo "Error: el módulo no carga y no es por el arranque seguro:"; modprobe a16_ec; exit 1
+  fi
+  case "$(LC_ALL=C mokutil --test-key "$CLAVE" 2>&1 || true)" in
+    *"is not enrolled"*) pendiente= ;;
+    *"enrollment request"*) pendiente=1 ;;
+    *) echo "Error: la clave MOK está registrada, pero el módulo no carga:"; modprobe a16_ec; exit 1 ;;
+  esac
+  # Al actualizar la app nunca se registra la clave: puede que se haya quitado a proposito
+  if [ "$1" = actualizar ]; then
+    echo "AVISO: la clave MOK de A16 Control no está registrada y el módulo no puede cargar."
+    echo "       Más información: a16ctl clave"
+    exit 0
+  fi
+  if [ -n "$pendiente" ]; then
     echo "La clave ya está pendiente: reinicia y acepta en la pantalla azul."
   else
     cat <<T
@@ -26,6 +40,9 @@ preparar|activar)
 Arranque seguro está activado, así que el equipo solo acepta módulos con una
 clave que TÚ apruebes. Ahora te pide una contraseña de un solo uso: pon 8
 números fáciles (la pantalla azul usa teclado inglés) y repítelos.
+
+OJO: con esta clave registrada, Fortnite (Easy Anti-Cheat) no arranca en Linux
+(error 206). Si juegas a Fortnite en Linux, cancela ahora con Ctrl+C.
 
 T
     mokutil --import "$CLAVE"

@@ -27,12 +27,13 @@ def estado(a):
     except c.Fallo:
         luz = None
     d = {"modo": c.modo_actual(aj), "modo_corriente": aj["modo_ac"], "modo_bateria": aj["modo_dc"], "sensores": s, "bateria": b,
-         "brillo": c.brillo(), "hz": h[0], "hz_disponibles": h[1], "teclado": luz, "mux": c.mux(), "modulo": mod,
+         "brillo": c.brillo(), "hz": h[0], "hz_disponibles": h[1], "teclado": luz, "mux": c.mux(), "modulo": mod, "clave_mok": hw.clave(),
          "interruptores": {i: c.interruptor(i) for i in hw.INTERRUPTORES}}
     if a.json:
         print(json.dumps(d, ensure_ascii=False, indent=1))
         return
-    falta = "necesita el módulo (sudo a16ctl activar-modulo)"
+    falta = "no disponible (ver Módulo)"
+    pr = c.problema(mod)
     n = s["nvidia"]
     extra = "".join(f", {n[k]:.0f} {u}" for k, u in (("temp", "°C"), ("vatios", "W")) if n.get(k) is not None)
     print(f"""Modo         {hw.NOMBRES[d['modo']]} ({'enchufado' if b['enchufado'] else 'batería'}; con batería: {hw.NOMBRES[aj['modo_dc']]})
@@ -41,7 +42,8 @@ NVIDIA       {c.GPU_TEXTO[n['estado']]}{extra}
 Ventiladores {' / '.join(texto(x, ' rpm') for x in s['rpm']) if s['rpm'] else falta}
 Batería      {texto(b['porcentaje'], ' %')}, salud {texto(b['salud'], ' %')}, {texto(b['ciclos'], ' ciclos')}, límite {texto(b['limite'], ' %', falta)}
 Pantalla     brillo {texto(d['brillo'], ' %')}, {texto(h[0], ' Hz')}
-Teclado      {hw.EFECTOS[luz['efecto']][1] + ', brillo ' + str(luz['brillo']) + ' %' if luz and luz['efecto'] else 'no disponible'}""")
+Teclado      {hw.EFECTOS[luz['efecto']][1] + ', brillo ' + str(luz['brillo']) + ' %' if luz and luz['efecto'] else 'no disponible'}
+Módulo       {pr[0] + ' (a16ctl clave)' if pr else 'activo'}""")
 
 
 def modo(a):
@@ -72,6 +74,26 @@ def avisar(titulo, texto_):
                 "-h", "string:x-canonical-private-synchronous:a16", "-h", "int:transient:1", titulo, texto_)
     except c.Fallo:
         pass
+
+
+CLAVES = {"no-hace-falta": "no hace falta (el arranque seguro está desactivado)", "registrada": "registrada", "no-registrada": "NO registrada",
+          "pendiente": "pendiente de aprobar al reiniciar", "sin-clave": "todavía no se ha creado", "desconocida": "no se ha podido comprobar"}
+
+
+def clave(a):
+    """Comprueba la clave MOK y el modulo. Con --avisar, notifica en el escritorio (al iniciar sesion)."""
+    m = c.modulo()
+    pr = c.problema(m)
+    if a.avisar:
+        # Si nunca se activo el modulo no es un error: no se molesta
+        if pr and m != "no-instalado" and hw.modelo_ok() and c.cargar()["avisar_clave"]:
+            c.orden("notify-send", "-a", "A16 Control", "-i", "io.github.a16control.A16Control", "-u", "critical",
+                    "-h", "string:desktop-entry:io.github.a16control.A16Control", pr[0], pr[1] + " Abre A16 Control para ver cómo arreglarlo.")
+        return
+    print(f"Clave MOK  {CLAVES[hw.clave()]}\nMódulo     {m}")
+    if pr:
+        raise c.Fallo(pr[0].removeprefix("Error: ") + ". " + pr[1]
+                      + ("" if m == "no-carga" else "\n\nPara arreglarlo: sudo a16ctl activar-modulo\n" + c.NOTA_ANTICHEAT))
 
 
 def siguiente(a):
@@ -200,6 +222,7 @@ def main():
     for o, h in (("activar-modulo", "prepara el módulo del kernel (root)"), ("quitar-modulo", "lo retira (root)")):
         x = s.add_parser(o, help=h)
         x.set_defaults(f=lambda a: os.execv("/usr/libexec/a16-control/a16-modulo", ["a16-modulo", a.orden.split("-")[0]]))
+    x = s.add_parser("clave", help="comprueba la clave MOK del arranque seguro"); x.add_argument("--avisar", action="store_true", help="solo avisa en el escritorio si falta"); x.set_defaults(f=clave)
     x = s.add_parser("aplicar", help="vuelve a poner todo lo guardado"); x.set_defaults(f=aplicar_todo)
     x = s.add_parser("diagnostico", help="informe para pedir ayuda"); x.set_defaults(f=lambda a: print(c.diagnostico(c.cargar())))
     a = p.parse_args()

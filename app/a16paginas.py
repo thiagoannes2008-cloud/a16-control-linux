@@ -147,13 +147,13 @@ class Inicio(Pagina):
         self.cpu.l1.set_text("Modo " + hw.NOMBRES[k.modo])
         self.pie.set_text("Atajos: Ctrl+Alt+M cambia de modo · Ctrl+Alt+G duerme o despierta la gráfica · Ctrl+Alt+K enciende o apaga la luz del teclado."
                           if c.atajos_puestos() else "Puedes activar los atajos de teclado en Ajustes.")
-        av = (k.modulo, k.nueva)
+        av = (k.problema, k.nueva)
         if av != self._av:
             self._av = av
             u.vaciar(self.avisos)
-            if k.modulo != "activo":
-                self.avisos.append(aviso("warning", "Falta activar el módulo del kernel", "Sin él no se pueden cambiar los ventiladores, los vatios, el límite de carga ni los ajustes de la BIOS.",
-                                         boton("Cómo activarlo", lambda: dialogo_modulo(self.v), principal=True)))
+            if k.problema:
+                self.avisos.append(aviso("warning", *k.problema,
+                                         boton("Cómo arreglarlo", lambda: dialogo_modulo(self.v), principal=True)))
             if k.nueva:
                 self.avisos.append(aviso("arrow-sync", f"Hay una versión nueva: {k.nueva[0]}", "Se descarga de GitHub. Tus ajustes se quedan.",
                                          boton("Descargar", lambda: self.v.abrir(k.nueva[1]), principal=True)))
@@ -192,14 +192,15 @@ def aviso(ic, titulo, sub, b):
 
 
 def dialogo_modulo(v):
-    falta = v.k.modulo == "falta-clave"
-    d = Adw.AlertDialog(heading="Activar el módulo del kernel", body=(
-        "El módulo ya está instalado, pero el arranque seguro aún no acepta su clave. Ejecuta esto en la terminal y reinicia: saldrá una pantalla azul una sola vez (Enroll MOK › Continue › Yes › tu contraseña › Reboot)."
-        if falta else "Abre la terminal y ejecuta este comando. Si el arranque seguro está activado, te guiará para aprobar la clave en el siguiente reinicio."))
-    d.set_extra_child(texto("sudo a16ctl activar-modulo", "mono", selectable=True, xalign=.5))
+    titulo, porque = v.k.problema or ("El módulo ya funciona", "No hace falta hacer nada.")
+    orden = "sudo modprobe a16_ec" if v.k.modulo == "no-carga" else "sudo a16ctl activar-modulo"
+    pasos = {"falta-clave": "Para registrarla, ejecuta el comando de abajo en la terminal y reinicia: saldrá una pantalla azul una sola vez (Enroll MOK › Continue › Yes › tu contraseña › Reboot).",
+             "no-instalado": "Ejecuta el comando de abajo en la terminal. Con el arranque seguro activado, te guiará para aprobar la clave MOK en el siguiente reinicio."}.get(v.k.modulo)
+    d = Adw.AlertDialog(heading=titulo, body="\n\n".join(x for x in (porque, pasos, pasos and c.NOTA_ANTICHEAT) if x))
+    d.set_extra_child(texto(orden, "mono", selectable=True, xalign=.5))
     d.add_response("no", "Cerrar"), d.add_response("si", "Copiar comando")
     d.set_response_appearance("si", Adw.ResponseAppearance.SUGGESTED)
-    d.connect("response", lambda _, r: r == "si" and v.copiar("sudo a16ctl activar-modulo"))
+    d.connect("response", lambda _, r: r == "si" and v.copiar(orden))
     d.present(v)
 
 
@@ -809,6 +810,8 @@ class Ajustes(Pagina):
                                    u.margen(u.fluido(self.ac), (8, 0, 0, 0)), hexpand=True), v=False, sep=14)), 6)
         self.av = u.Interruptor(lambda x: k.pon("avisar", x))
         self.pon(fila("alert", "Avisar al enchufar y desenchufar", "Muestra qué modo se ha puesto y qué ha pasado con la gráfica", self.av), 6)
+        self.avc = u.Interruptor(lambda x: k.pon("avisar_clave", x))
+        self.pon(fila("warning", "Avisar si falta la clave MOK", "Al iniciar sesión, si el arranque seguro bloquea el módulo de ventiladores y potencia", self.avc), 6)
         self.seccion("Atajos de teclado")
         self.at = u.Interruptor(self.atajos)
         self.pon(fila("keyboard", "Usar los atajos", "Se añaden a los atajos personalizados de Ubuntu; funcionan aunque la app esté cerrada", self.at))
@@ -896,7 +899,7 @@ class Ajustes(Pagina):
 
     def estado(self):
         a = self.k.a
-        self.tema.pon(a["tema"]), self.av.pon(a["avisar"]), self.bu.pon(a["buscar_version"]), self.at.pon(c.atajos_puestos())
+        self.tema.pon(a["tema"]), self.av.pon(a["avisar"]), self.avc.pon(a["avisar_clave"]), self.bu.pon(a["buscar_version"]), self.at.pon(c.atajos_puestos())
         for m in self.ac:
             m.pon(m.v == a["acento"])
 
